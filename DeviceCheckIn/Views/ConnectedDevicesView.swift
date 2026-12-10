@@ -15,6 +15,14 @@ struct ConnectedDevicesView: View {
                         Text("Plug in an iPhone or iPad").font(.title3.weight(.semibold))
                         Text("One at a time or several on a USB hub. Locked and managed devices are fine - nothing is erased.")
                             .foregroundStyle(.secondary)
+                        Text("Plugged in but not showing? A device that's been locked for over an hour turns off its USB "
+                             + "connection until it's unlocked (USB Restricted Mode). Put it in recovery mode instead: press "
+                             + "Volume Up, then Volume Down, then hold the Side button until the computer-and-cable screen "
+                             + "appears (iPads with a Home button: hold Home + Top). Also check the cable carries data.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 4)
                     }
                     Spacer()
                 }

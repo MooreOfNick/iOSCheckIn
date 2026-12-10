@@ -333,16 +333,18 @@ final class DeviceManager: ObservableObject {
             $0.checkInID = recID
             if let rec, rec.displayModel != "Unknown device" { $0.title = rec.displayModel }
         }
+        // Say exactly what recovery mode gave: newer models show the serial but not the IMEI
+        let got = f.serial.isEmpty && f.imei.isEmpty ? "It didn't show a serial or IMEI."
+            : f.imei.isEmpty ? "Serial read (this model doesn't show its IMEI in recovery mode)."
+            : f.serial.isEmpty ? "IMEI read, but no serial."
+            : "Serial and IMEI read."
         if d.weStartedRecovery {
-            mutate(id) { $0.message = f.serial.isEmpty ? "Recovery mode didn't show a serial. Restarting it normally…"
-                                                       : "Serial and IMEI read. Restarting it normally…" }
+            mutate(id) { $0.message = got + " Restarting it normally…" }
             restartNormally(id)
         } else {
             mutate(id) {
                 $0.state = .inRecovery
-                $0.message = f.serial.isEmpty
-                    ? "In recovery mode, but it didn't show a serial. Click Restart Normally to get it out of recovery mode."
-                    : "Serial and IMEI read from recovery mode. Click Restart Normally to get it out of recovery mode (nothing is erased)."
+                $0.message = got + " Click Restart Normally to get it out of recovery mode (nothing is erased)."
             }
             play(!f.serial.isEmpty)
         }

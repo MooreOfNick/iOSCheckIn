@@ -23,10 +23,10 @@ final class USBWatcher {
     private var removedIter: io_iterator_t = 0
     private var known: Set<UInt64> = []
 
+    /// All USB devices. (USB matching rules don't allow idVendor on its own - it silently matches
+    /// nothing - so Apple devices are picked out in describe() instead.)
     private static func matching() -> CFMutableDictionary {
-        let m = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
-        m["idVendor"] = 0x05AC
-        return m as CFMutableDictionary
+        IOServiceMatching("IOUSBHostDevice")
     }
 
     func start() {
@@ -69,6 +69,7 @@ final class USBWatcher {
     }
 
     static func describe(_ s: io_service_t) -> USBDevice? {
+        guard (prop(s, "idVendor") as? NSNumber)?.intValue == 0x05AC else { return nil }   // Apple only
         let pid = (prop(s, "idProduct") as? NSNumber)?.intValue ?? 0
         let serial = (prop(s, "USB Serial Number") ?? prop(s, "kUSBSerialNumberString")) as? String ?? ""
         let name = (prop(s, "USB Product Name") ?? prop(s, "kUSBProductString")) as? String ?? ""
