@@ -140,6 +140,8 @@ struct DeviceCard: View {
                     if Pref.bool(Pref.autoRecovery) { manager.readViaRecovery(device.id) } else { confirmRecovery = true }
                 }
                 .buttonStyle(.borderedProminent)
+                Button("Read Again") { manager.retry(device.id) }
+                    .help("After unlocking the device and tapping Trust")
             case .inRecovery:
                 Button("Restart Normally") { manager.restartNormally(device.id) }.buttonStyle(.borderedProminent)
             case .attention:

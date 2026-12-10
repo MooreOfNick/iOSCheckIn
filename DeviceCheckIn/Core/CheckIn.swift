@@ -115,8 +115,9 @@ struct CheckIn: Identifiable, Codable, Hashable {
         put(\.assignedUser, f.assignedUser)
         put(\.jamfID, f.jamfID)
         if !f.activationLock.isEmpty { activationLock = f.activationLock }
-        if cellular == nil { cellular = f.cellular }
-        if supervised == nil { supervised = f.supervised }
+        // A locked device can report "not supervised"/"no cellular" wrongly; a later "yes" wins.
+        if cellular == nil || f.cellular == true { cellular = f.cellular ?? cellular }
+        if supervised == nil || f.supervised == true { supervised = f.supervised ?? supervised }
 
         let gotSomething = !f.isEmpty || !f.assignedUser.isEmpty || !f.jamfID.isEmpty
         if gotSomething && !sources.contains(source) { sources.append(source) }

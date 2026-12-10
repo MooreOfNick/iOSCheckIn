@@ -61,6 +61,15 @@ let cj = #"{"Command":"get","Output":{"0x1A2B3C4D5E6F70":{"serialNumber":"F2LXK1
 let cf = Configurator.facts(fromJSON: cj, ecid: "1A2B3C4D5E6F70")
 check(cf.serial == "F2LXK1ABCD12" && cf.imei == "35 123456 789012 3" && cf.supervised == true && cf.iccid == "", "cfgutil parse")
 check(Configurator.facts(fromJSON: "garbage", ecid: "1").isEmpty, "cfgutil garbage")
+// real shape seen on an iPad: errors live inside Output
+let real = #"{"Command":"get","Output":{"0x1A2B3C4D5E6F70":{"serialNumber":"TESTIPAD01","isSupervised":true,"IMEI":"350000000000201"},"Errors":{"0x1A2B3C4D5E6F70":{"phoneNumber":{"Message":"The value is missing."}}}},"Type":"CommandOutput"}"#
+let rf2 = Configurator.facts(fromJSON: real, ecid: "1A2B3C4D5E6F70")
+check(rf2.serial == "TESTIPAD01" && rf2.imei == "350000000000201" && rf2.supervised == true && rf2.phone == "", "cfgutil real shape")
+check(Configurator.facts(fromJSON: real, ecid: "FFFF").serial == "TESTIPAD01", "single device despite Errors entry")
+var sup = CheckIn(); var lockedF = DeviceFacts(); lockedF.supervised = false
+sup.merge(lockedF, source: "Apple Configurator"); var unl = DeviceFacts(); unl.supervised = true
+sup.merge(unl, source: "Apple Configurator")
+check(sup.supervised == true, "supervised: later yes wins over locked no")
 
 // MARK: Jamf record
 let jd: [String: Any] = ["id": "16", "serialNumber": "F2", "udid": "U", "name": "n", "osVersion": "26",

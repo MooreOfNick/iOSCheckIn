@@ -76,7 +76,6 @@ final class DeviceManager: ObservableObject {
     private let watcher = USBWatcher()
     private let jamf = Jamf()
     private var started = false
-    private var configuratorTried: Set<UUID> = []   // check-ins already asked via cfgutil
 
     init(store: CheckInStore) { self.store = store }
 
@@ -206,11 +205,11 @@ final class DeviceManager: ObservableObject {
 
     private func askConfigurator(_ id: UUID) {
         guard let d = devices.first(where: { $0.id == id }), let rec = record(for: d) else { return }
-        guard !rec.isComplete || rec.phone.isEmpty, Pref.bool(Pref.useConfigurator), Configurator.isInstalled, !rec.ecid.isEmpty,
-              !configuratorTried.contains(rec.id) else {
+        // Asked on every (re)connect: unlocking + tapping Trust makes the device reconnect, and only then
+        // does Apple Configurator get the serial / IMEI / phone number.
+        guard !rec.isComplete || rec.phone.isEmpty, Pref.bool(Pref.useConfigurator), Configurator.isInstalled, !rec.ecid.isEmpty else {
             return askJamf(id)
         }
-        configuratorTried.insert(rec.id)
         mutate(id) { $0.message = "Asking the device through Apple Configurator…" }
         let ecid = rec.ecid, cert = Pref.string(Pref.supervisionCert), key = Pref.string(Pref.supervisionKey)
         background {
@@ -279,7 +278,8 @@ final class DeviceManager: ObservableObject {
                 $0.state = .needsRecovery
                 let m = rec.missing
                 $0.message = "Locked: the \(m.joined(separator: " and ")) \(m.count > 1 ? "aren't" : "isn't") available. "
-                    + "Read \(m.count > 1 ? "them" : "it") in recovery mode - the device restarts, nothing is erased."
+                    + "Read \(m.count > 1 ? "them" : "it") in recovery mode - the device restarts, nothing is erased. "
+                    + "Or, if you know the passcode, unlock it and tap Trust."
             }
             play(false)
         }

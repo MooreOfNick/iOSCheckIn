@@ -53,7 +53,7 @@ enum Configurator {
               let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let output = top["Output"] as? [String: Any] else { return DeviceFacts() }
         let devices = output.compactMap { (k, v) -> (String, [String: Any])? in
-            guard let d = v as? [String: Any] else { return nil }
+            guard k != "Errors", let d = v as? [String: Any] else { return nil }   // errors sit inside Output
             return (k, d)
         }
         let mine = devices.first { Fmt.ecid($0.0) == Fmt.ecid(ecid) }?.1 ?? (devices.count == 1 ? devices[0].1 : [:])
