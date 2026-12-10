@@ -1,0 +1,20 @@
+# Build output
+build/
+DerivedData/
+*.xcarchive
+
+# Xcode per-user state
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+
+# macOS
+.DS_Store
+
+# Never commit supervision identities or exported check-in data
+*.der
+*.p12
+*.pem
+checkins*.json
+*.xlsx
+*.csv
