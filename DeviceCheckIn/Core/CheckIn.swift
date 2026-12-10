@@ -20,6 +20,11 @@ struct DeviceFacts {
     var assignedUser = ""
     var jamfID = ""
     var activationLock = ""  // "ON" / "Off" / ""
+    var jamfLink = ""
+    var inJamf: Bool?        // set only by a Jamf lookup
+    var inABM: Bool?         // set only by an ABM lookup
+    var abmStatus = ""       // "ASSIGNED" / "UNASSIGNED" / ...
+    var abmServer = ""       // MDM server the device is assigned to in ABM
     var notes: [String] = []
 
     var isEmpty: Bool {
@@ -51,6 +56,11 @@ struct CheckIn: Identifiable, Codable, Hashable {
     var assignedUser = ""
     var jamfID = ""
     var activationLock = ""
+    var jamfLink = ""
+    var inJamf: Bool?
+    var inABM: Bool?
+    var abmStatus = ""
+    var abmServer = ""
 
     var sources: [String] = []
     var notes = ""
@@ -115,11 +125,16 @@ struct CheckIn: Identifiable, Codable, Hashable {
         put(\.assignedUser, f.assignedUser)
         put(\.jamfID, f.jamfID)
         if !f.activationLock.isEmpty { activationLock = f.activationLock }
+        if !f.jamfLink.isEmpty { jamfLink = f.jamfLink }
+        if let v = f.inJamf { inJamf = v }
+        if let v = f.inABM { inABM = v }
+        if !f.abmStatus.isEmpty { abmStatus = f.abmStatus }
+        if f.inABM != nil { abmServer = f.abmServer }   // a fresh ABM answer replaces the server (may be blank)
         // A locked device can report "not supervised"/"no cellular" wrongly; a later "yes" wins.
         if cellular == nil || f.cellular == true { cellular = f.cellular ?? cellular }
         if supervised == nil || f.supervised == true { supervised = f.supervised ?? supervised }
 
-        let gotSomething = !f.isEmpty || !f.assignedUser.isEmpty || !f.jamfID.isEmpty
+        let gotSomething = !f.isEmpty || !f.assignedUser.isEmpty || !f.jamfID.isEmpty || f.inABM == true || f.inJamf == true
         if gotSomething && !sources.contains(source) { sources.append(source) }
         for n in f.notes + conflicts { addNote(n) }
         updatedAt = Date()
@@ -157,7 +172,7 @@ extension CheckIn {
     private enum K: String, CodingKey {
         case id, checkedInAt, updatedAt, ecid, udid, serial, productType, model, deviceName, osVersion,
              imei, imei2, phone, phone2, iccid, iccid2, cellular, supervised, assignedUser, jamfID,
-             activationLock, sources, notes, carrierDone, jamfDone, abmDone
+             activationLock, jamfLink, inJamf, inABM, abmStatus, abmServer, sources, notes, carrierDone, jamfDone, abmDone
     }
 
     init(from decoder: Decoder) throws {
@@ -173,6 +188,9 @@ extension CheckIn {
         cellular = (try? c.decodeIfPresent(Bool.self, forKey: .cellular)) ?? nil
         supervised = (try? c.decodeIfPresent(Bool.self, forKey: .supervised)) ?? nil
         assignedUser = s(.assignedUser); jamfID = s(.jamfID); activationLock = s(.activationLock)
+        jamfLink = s(.jamfLink); abmStatus = s(.abmStatus); abmServer = s(.abmServer)
+        inJamf = (try? c.decodeIfPresent(Bool.self, forKey: .inJamf)) ?? nil
+        inABM = (try? c.decodeIfPresent(Bool.self, forKey: .inABM)) ?? nil
         sources = (try? c.decodeIfPresent([String].self, forKey: .sources)) ?? nil ?? []
         notes = s(.notes)
         carrierDone = b(.carrierDone); jamfDone = b(.jamfDone); abmDone = b(.abmDone)

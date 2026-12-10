@@ -1,95 +1,114 @@
 import Foundation
 
-/// Optional, read-only Jamf Pro lookup to fill in what the device can't tell us (mainly the phone
-/// number and assigned user). Off by default. Uses the keychain items jamf_url / jamf_username /
-/// jamf_password that are already on this Mac.
+/// Optional, read-only Jamf Pro lookup: fills in what the device itself can't tell us (phone
+/// number, assigned user, Activation Lock, ...). Set up in Settings > Jamf Pro.
+///
+/// Needs an API role with "Read Mobile Devices". An API client (client ID + secret) is
+/// recommended; a Jamf user account also works.
 final class Jamf {
-    enum Result {
-        case found(DeviceFacts)
-        case notFound
-        case failed(String)
+    enum Credentials {
+        case apiClient(id: String, secret: String)
+        case account(user: String, password: String)
     }
 
+    let baseURL: String
+    private let credentials: Credentials
     private var token: String?
     private var tokenUntil = Date.distantPast
     private let lock = NSLock()
 
-    static func keychain(_ service: String) -> String? {
-        let (rc, out, _) = Shell.run("/usr/bin/security", ["find-generic-password", "-s", service, "-w"], timeout: 15)
-        let v = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return rc == 0 && !v.isEmpty ? v : nil
+    init(url: String, credentials: Credentials) {
+        self.baseURL = Jamf.normalize(url)
+        self.credentials = credentials
     }
 
-    private func baseURL() throws -> String {
-        guard let u = Self.keychain("jamf_url") else { throw err("keychain item jamf_url not found") }
-        return u.hasSuffix("/") ? String(u.dropLast()) : u
+    /// "yourco.jamfcloud.com/" -> "https://yourco.jamfcloud.com"
+    static func normalize(_ url: String) -> String {
+        var u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !u.isEmpty, !u.lowercased().hasPrefix("http") { u = "https://" + u }
+        while u.hasSuffix("/") { u.removeLast() }
+        return u
     }
 
-    private func err(_ s: String) -> NSError { NSError(domain: "Jamf", code: 1, userInfo: [NSLocalizedDescriptionKey: s]) }
+    private func url(_ path: String) throws -> URL {
+        guard let u = URL(string: baseURL + path), u.host != nil else { throw IntegrationError("The Jamf Pro URL isn't valid.") }
+        return u
+    }
 
-    private func bearer(_ base: String) throws -> String {
+    private func bearer() throws -> String {
         lock.lock(); defer { lock.unlock() }
-        if let t = token, tokenUntil > Date().addingTimeInterval(60) { return t }
-        guard let user = Self.keychain("jamf_username"), let pw = Self.keychain("jamf_password") else {
-            throw err("Jamf username/password not in keychain")
+        if let t = token, tokenUntil > Date().addingTimeInterval(10) { return t }
+        var req: URLRequest
+        switch credentials {
+        case .apiClient(let id, let secret):
+            req = URLRequest(url: try url("/api/oauth/token"))
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            req.httpBody = HTTP.form([("client_id", id), ("client_secret", secret), ("grant_type", "client_credentials")])
+        case .account(let user, let password):
+            req = URLRequest(url: try url("/api/v1/auth/token"))
+            req.httpMethod = "POST"
+            req.setValue("Basic " + Data("\(user):\(password)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
         }
-        var req = URLRequest(url: URL(string: base + "/api/v1/auth/token")!)
-        req.httpMethod = "POST"
-        req.setValue("Basic " + Data("\(user):\(pw)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
-        let (data, code) = try Self.send(req)
-        guard code == 200, let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let t = j["token"] as? String else { throw err("Jamf login failed (HTTP \(code))") }
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, code, _) = try HTTP.send(req)
+        guard code == 200, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw IntegrationError(code == 401 || code == 400
+                ? "Jamf Pro sign-in was refused (HTTP \(code)). Check the client ID/secret or username/password."
+                : "Jamf Pro sign-in failed (HTTP \(code)).")
+        }
+        let t = (j["access_token"] ?? j["token"]) as? String
+        guard let t else { throw IntegrationError("Jamf Pro sign-in returned no token.") }
+        let lifetime = (j["expires_in"] as? NSNumber)?.doubleValue ?? 20 * 60   // API clients say; accounts get ~30 min
         token = t
-        tokenUntil = Date().addingTimeInterval(20 * 60)
+        tokenUntil = Date().addingTimeInterval(lifetime)
         return t
     }
 
-    private static func send(_ req: URLRequest) throws -> (Data, Int) {
-        var result: (Data, Int)?
-        var failure: Error?
-        let sem = DispatchSemaphore(value: 0)
-        var r = req
-        r.timeoutInterval = 30
-        URLSession.shared.dataTask(with: r) { data, resp, error in
-            if let error { failure = error } else { result = (data ?? Data(), (resp as? HTTPURLResponse)?.statusCode ?? 0) }
-            sem.signal()
-        }.resume()
-        sem.wait()
-        if let failure { throw failure }
-        return result!
+    private func get(_ path: String) throws -> [String: Any]? {
+        for attempt in 0..<2 {
+            var req = URLRequest(url: try url(path))
+            req.setValue("Bearer " + (try bearer()), forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (data, code, _) = try HTTP.send(req)
+            if code == 404 { return nil }
+            if code == 401, attempt == 0 { lock.lock(); token = nil; lock.unlock(); continue }
+            if code == 403 { throw IntegrationError("Jamf Pro: no permission (HTTP 403). The API role needs \"Read Mobile Devices\".") }
+            guard code == 200 else { throw IntegrationError("Jamf Pro HTTP \(code) on \(path.split(separator: "?")[0])") }
+            return try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+        return nil
     }
 
-    private func get(_ base: String, _ path: String) throws -> [String: Any]? {
-        var req = URLRequest(url: URL(string: base + path)!)
-        req.setValue("Bearer " + (try bearer(base)), forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, code) = try Self.send(req)
-        if code == 404 { return nil }
-        guard code == 200 else { throw err("Jamf HTTP \(code)") }
-        return try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    /// Sign in and read the server version. Blocking.
+    func testConnection() -> Result<String, Error> {
+        do {
+            _ = try bearer()
+            let v = (try? get("/api/v1/jamf-pro-version"))??["version"] as? String
+            return .success("Connected to Jamf Pro\(v.map { " \($0)" } ?? "").")
+        } catch { return .failure(error) }
     }
 
     /// Blocking; call off the main thread.
-    func lookup(udid: String, serial: String) -> Result {
+    func lookup(udid: String, serial: String) -> LookupResult {
         do {
-            let base = try baseURL()
             var rec: [String: Any]?
             if !udid.isEmpty {
-                rec = try get(base, "/JSSResource/mobiledevices/udid/\(Fmt.udid(udid))/subset/General")
+                rec = try get("/JSSResource/mobiledevices/udid/\(Fmt.udid(udid))/subset/General")
             }
             if rec == nil, !serial.isEmpty, let enc = serial.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
-                rec = try get(base, "/JSSResource/mobiledevices/serialnumber/\(enc)/subset/General")
+                rec = try get("/JSSResource/mobiledevices/serialnumber/\(enc)/subset/General")
             }
             guard let general = (rec?["mobile_device"] as? [String: Any])?["general"] as? [String: Any],
                   let id = general["id"] else { return .notFound }
-            guard let d = try get(base, "/api/v2/mobile-devices/\(id)/detail") else { return .notFound }
-            return .found(Self.facts(d))
+            guard let d = try get("/api/v2/mobile-devices/\(id)/detail") else { return .notFound }
+            return .found(Self.facts(d, link: baseURL + "/mobileDevices.html?id=\(id)&o=r"))
         } catch {
             return .failed(error.localizedDescription)
         }
     }
 
-    static func facts(_ d: [String: Any]) -> DeviceFacts {
+    static func facts(_ d: [String: Any], link: String = "") -> DeviceFacts {
         let ios = d["ios"] as? [String: Any] ?? [:]
         let net = ios["network"] as? [String: Any] ?? [:]
         let sec = ios["security"] as? [String: Any] ?? [:]
@@ -98,6 +117,8 @@ final class Jamf {
         func s(_ dict: [String: Any], _ k: String) -> String { dict[k] as? String ?? "" }
 
         var f = DeviceFacts()
+        f.inJamf = true
+        f.jamfLink = link
         f.serial = s(d, "serialNumber")
         f.udid = s(d, "udid")
         f.model = s(ios, "model")
@@ -120,7 +141,7 @@ final class Jamf {
         }
         let p = firstTwo(phones, { Fmt.phone($0) }), i = firstTwo(imeis, { Fmt.id($0) }), c = firstTwo(iccids, { Fmt.id($0) })
         (f.phone, f.phone2, f.imei, f.imei2, f.iccid, f.iccid2) = (p[0], p[1], i[0], i[1], c[0], c[1])
-        if f.activationLock == "ON" { f.notes.append("Activation Lock is ON (Jamf) - clear it before recycling.") }
+        if f.activationLock == "ON" { f.notes.append("Activation Lock is ON (Jamf Pro) - clear it before recycling.") }
         return f
     }
 }

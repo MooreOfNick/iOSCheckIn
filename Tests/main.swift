@@ -123,5 +123,54 @@ if let data = try? enc.encode([c]), let back = try? dec.decode([CheckIn].self, f
     check(back[0].serial == c.serial && back[0].imei2 == c.imei2 && back[0].sources == c.sources && back[0].notes == c.notes, "round trip")
 } else { check(false, "round trip failed") }
 
+// MARK: ABM (JWT, key formats, record parsing)
+let env = ProcessInfo.processInfo.environment
+for (label, path) in [("PKCS#8", env["ABM_TEST_PKCS8"]), ("SEC1", env["ABM_TEST_SEC1"])] {
+    guard let path, let pem = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+    do {
+        let abm = try ABM(clientID: "BUSINESSAPI.test-client", keyID: "test-key-id", privateKeyPEM: pem)
+        let jwt = try abm.clientAssertion(now: Date(timeIntervalSince1970: 1_800_000_000))
+        let parts = jwt.split(separator: ".").map(String.init)
+        check(parts.count == 3, "\(label): JWT has 3 parts")
+        func b64(_ s: String) -> Data { var t = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/"); while t.count % 4 != 0 { t += "=" }; return Data(base64Encoded: t)! }
+        let h = try JSONSerialization.jsonObject(with: b64(parts[0])) as! [String: Any]
+        let pl = try JSONSerialization.jsonObject(with: b64(parts[1])) as! [String: Any]
+        check(h["alg"] as? String == "ES256" && h["kid"] as? String == "test-key-id", "\(label): header")
+        check(pl["sub"] as? String == "BUSINESSAPI.test-client" && pl["iss"] as? String == "BUSINESSAPI.test-client"
+              && pl["aud"] as? String == ABM.audience && pl["iat"] as? Int == 1_800_000_000 && pl["exp"] as? Int == 1_800_000_900, "\(label): claims")
+        check(b64(parts[2]).count == 64, "\(label): raw r||s signature")
+        if let out = env["JWT_OUT"] { try? (jwt + "\n").write(toFile: out + "-" + label.replacingOccurrences(of: "#", with: ""), atomically: true, encoding: .utf8) }
+    } catch { check(false, "\(label) key failed: \(error)") }
+}
+do { _ = try ABM(clientID: "x", keyID: "x", privateKeyPEM: "not a key"); check(false, "bad key accepted") } catch { check(true, "") }
+let abmDev: [String: Any] = ["id": "TESTPH0NE1", "type": "orgDevices", "attributes": [
+    "serialNumber": "TESTPH0NE1", "deviceModel": "iPhone 16e", "status": "ASSIGNED",
+    "imei": ["350000000000101", "350000000000102"], "meid": ["35000000000010"]]]
+let af = ABM.facts(abmDev)
+check(af.serial == "TESTPH0NE1" && af.model == "iPhone 16e" && af.imei == "350000000000101" && af.imei2 == "350000000000102"
+      && af.abmStatus == "ASSIGNED" && af.inABM == true && af.cellular == true, "abm facts \(af)")
+let wifiDev: [String: Any] = ["id": "TESTIPAD01", "attributes": ["serialNumber": "testipad01", "deviceModel": "iPad (10th generation)", "status": "UNASSIGNED"]]
+let wf2 = ABM.facts(wifiDev)
+check(wf2.serial == "TESTIPAD01" && wf2.imei == "" && wf2.cellular == nil, "abm wifi device")
+// ABM fills the IMEI that recovery mode left out
+var rec16e = CheckIn(); var recov = DeviceFacts(); recov.serial = "TESTPH0NE1"; recov.ecid = "A1B2C3D4E5F60"; recov.productType = "iPhone17,5"
+rec16e.merge(recov, source: "Recovery mode")
+check(!rec16e.isComplete, "16e incomplete after recovery")
+rec16e.merge(af, source: "Apple Business Manager")
+check(rec16e.isComplete && rec16e.inABM == true && rec16e.abmStatus == "ASSIGNED" && rec16e.notes.isEmpty, "16e complete after ABM: \(rec16e.notes)")
+var gone = DeviceFacts(); gone.inABM = false
+rec16e.merge(gone, source: "x"); check(rec16e.inABM == false && rec16e.abmServer == "", "not in ABM any more")
+
+// MARK: Jamf URL + Keychain
+check(Jamf.normalize(" yourco.jamfcloud.com/ ") == "https://yourco.jamfcloud.com", "jamf url normalize")
+check(Jamf.normalize("https://x.example.com:8443/") == "https://x.example.com:8443", "jamf url with port")
+Keychain.service = "Device Check-In TEST \(UUID().uuidString.prefix(8))"
+check(!Keychain.has("t") && Keychain.get("t") == nil, "keychain empty")
+check(Keychain.set("t", "s3cret-✓"), "keychain set")
+check(Keychain.has("t") && Keychain.get("t") == "s3cret-✓", "keychain get")
+check(Keychain.set("t", "changed") && Keychain.get("t") == "changed", "keychain update")
+Keychain.delete("t"); check(!Keychain.has("t"), "keychain delete")
+check(HTTP.form([("a b", "x&y=z+")]) == Data("a%20b=x%26y%3Dz%2B".utf8), "form encoding")
+
 print("\(count - failures)/\(count) checks passed")
 exit(failures == 0 ? 0 : 1)

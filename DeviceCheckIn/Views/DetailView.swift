@@ -7,6 +7,7 @@ struct DetailView: View {
     let recordID: UUID
     var onDelete: () -> Void
     @State private var lookingUp = false
+    @State private var lookupMessage: String?
 
     private var r: CheckIn { store.record(recordID) ?? CheckIn() }
 
@@ -61,7 +62,19 @@ struct DetailView: View {
                     info("Supervised", r.supervised.map { $0 ? "Yes" : "No" } ?? "")
                     info("Activation Lock", r.activationLock)
                     info("Assigned user", r.assignedUser)
-                    info("Jamf ID", r.jamfID)
+                }
+
+                if r.inJamf != nil || r.inABM != nil {
+                    section("Jamf Pro / Apple Business Manager") {
+                        info("In Jamf Pro", r.inJamf.map { $0 ? "Yes" : "No" } ?? "")
+                        info("Jamf ID", r.jamfID)
+                        if !r.jamfLink.isEmpty, let url = URL(string: r.jamfLink) {
+                            Link("Open in Jamf Pro", destination: url).font(.callout)
+                        }
+                        info("In ABM", r.inABM.map { $0 ? "Yes" : "No" } ?? "")
+                        info("ABM status", r.abmStatus.capitalized)
+                        info("MDM server", r.abmServer)
+                    }
                 }
 
                 section("Notes") {
@@ -72,16 +85,29 @@ struct DetailView: View {
                         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                 }
 
+                if let m = lookupMessage {
+                    Text(m).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
-                    Button {
-                        lookingUp = true
-                        manager.lookupJamf(recordID) { lookingUp = false }
-                    } label: {
-                        Label("Look Up in Jamf", systemImage: "magnifyingglass")
+                    if manager.hasOnlineLookups {
+                        Button {
+                            lookingUp = true
+                            lookupMessage = nil
+                            let started = manager.enrich(recordID, force: true) { errors in
+                                lookingUp = false
+                                lookupMessage = errors.isEmpty ? "Looked up." : errors.joined(separator: " ")
+                            }
+                            if !started {
+                                lookingUp = false
+                                lookupMessage = "Nothing to look up yet - it needs a serial number or UDID."
+                            }
+                        } label: {
+                            Label("Look Up Online", systemImage: "magnifyingglass")
+                        }
+                        .disabled(lookingUp)
+                        .help("Read-only lookup in Jamf Pro / Apple Business Manager (whichever is set up in Settings). Fills in blanks.")
+                        if lookingUp { ProgressView().controlSize(.small) }
                     }
-                    .disabled(lookingUp || (r.udid.isEmpty && r.serial.isEmpty))
-                    .help("Read-only. Fills in blanks such as the phone number and assigned user.")
-                    if lookingUp { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("Delete…", role: .destructive, action: onDelete)
                 }

@@ -6,11 +6,10 @@ enum Pref {
     static let useConfigurator = "useConfigurator"
     static let supervisionCert = "supervisionCert"
     static let supervisionKey = "supervisionKey"
-    static let useJamf = "useJamf"
     static let sounds = "sounds"
 
     static func register() {
-        UserDefaults.standard.register(defaults: [autoRecovery: false, useConfigurator: true, useJamf: false, sounds: true])
+        UserDefaults.standard.register(defaults: [autoRecovery: false, useConfigurator: true, sounds: true])
     }
     static func bool(_ k: String) -> Bool { UserDefaults.standard.bool(forKey: k) }
     static func string(_ k: String) -> String { UserDefaults.standard.string(forKey: k) ?? "" }
@@ -74,7 +73,6 @@ final class DeviceManager: ObservableObject {
 
     let store: CheckInStore
     private let watcher = USBWatcher()
-    private let jamf = Jamf()
     private var started = false
 
     init(store: CheckInStore) { self.store = store }
@@ -208,7 +206,7 @@ final class DeviceManager: ObservableObject {
         // Asked on every (re)connect: unlocking + tapping Trust makes the device reconnect, and only then
         // does Apple Configurator get the serial / IMEI / phone number.
         guard !rec.isComplete || rec.phone.isEmpty, Pref.bool(Pref.useConfigurator), Configurator.isInstalled, !rec.ecid.isEmpty else {
-            return askJamf(id)
+            return lookUpOnline(id)
         }
         mutate(id) { $0.message = "Asking the device through Apple Configurator…" }
         let ecid = rec.ecid, cert = Pref.string(Pref.supervisionCert), key = Pref.string(Pref.supervisionKey)
@@ -219,38 +217,103 @@ final class DeviceManager: ObservableObject {
                 if !f.isEmpty, let recID = self.devices.first(where: { $0.id == id })?.checkInID {
                     self.store.update(recID) { $0.merge(f, source: "Apple Configurator") }
                 }
-                self.askJamf(id)
+                self.lookUpOnline(id)
             }
         }
     }
 
-    private func askJamf(_ id: UUID) {
-        guard let d = devices.first(where: { $0.id == id }), let rec = record(for: d) else { return }
-        guard Pref.bool(Pref.useJamf), !rec.isComplete || rec.phone.isEmpty else { return evaluate(id) }
-        mutate(id) { $0.message = "Looking it up in Jamf…" }
-        lookupJamf(rec.id) { self.evaluate(id) }
+    /// After reading the device: the optional Jamf Pro / ABM lookups, then decide what the card says.
+    private func lookUpOnline(_ id: UUID) {
+        guard let recID = devices.first(where: { $0.id == id })?.checkInID else { return }
+        let started = enrich(recID) { errors in
+            self.evaluate(id)
+            if !errors.isEmpty { self.mutate(id) { $0.message += " (" + errors.joined(separator: " ") + ")" } }
+        }
+        if started { mutate(id) { $0.message = "Looking it up in Jamf Pro / Apple Business Manager…" } }
     }
 
-    /// Fill in blanks from Jamf for any record (also used by the "Look up in Jamf" button).
-    func lookupJamf(_ recID: UUID, then: (() -> Void)? = nil) {
-        guard let rec = store.record(recID) else { then?(); return }
-        let udid = rec.udid, serial = rec.serial
+    // MARK: optional online lookups (off unless set up in Settings)
+
+    private var clientKey = ""
+    private var jamfClient: Jamf?
+    private var abmClient: ABM?
+    private var lookedUp: Set<String> = []   // "jamf:<serial|udid>" / "abm:<serial>" already asked this session
+
+    /// Clients for whatever is switched on and set up; rebuilt when the settings change.
+    private func clients() -> (Jamf?, ABM?) {
+        let j = JamfSettings.load(), a = ABMSettings.load()
+        let key = j.fingerprint + "#" + a.fingerprint + "#" + (UserDefaults.standard.string(forKey: "integrations.revision") ?? "")
+        if key != clientKey {
+            clientKey = key
+            jamfClient = j.client()
+            abmClient = a.client()
+            lookedUp.removeAll()
+        }
+        return (jamfClient, abmClient)
+    }
+
+    var hasOnlineLookups: Bool { let (j, a) = clients(); return j != nil || a != nil }
+
+    /// Fill in blanks from Jamf Pro (by UDID/serial) and ABM (by serial). Each lookup runs once per
+    /// identifier per session unless forced (the details panel's button). Returns whether anything
+    /// was started; `then` gets any error messages.
+    @discardableResult
+    func enrich(_ recID: UUID, force: Bool = false, then: (([String]) -> Void)? = nil) -> Bool {
+        guard let rec = store.record(recID) else { then?([]); return false }
+        let (jamf, abm) = clients()
+        var jobs: [(key: String, name: String, run: () -> LookupResult)] = []
+        if let jamf, !(rec.udid.isEmpty && rec.serial.isEmpty) {
+            let key = "jamf:" + (rec.serial.isEmpty ? Fmt.udidKey(rec.udid) : rec.serial)
+            let udid = rec.udid, serial = rec.serial
+            if force || !lookedUp.contains(key) { jobs.append((key, "Jamf Pro", { jamf.lookup(udid: udid, serial: serial) })) }
+        }
+        if let abm, !rec.serial.isEmpty {
+            let key = "abm:" + rec.serial, serial = rec.serial
+            if force || !lookedUp.contains(key) { jobs.append((key, "Apple Business Manager", { abm.lookup(serial: serial) })) }
+        }
+        guard !jobs.isEmpty else { then?([]); return false }
+        jobs.forEach { lookedUp.insert($0.key) }
         background {
-            let result = self.jamf.lookup(udid: udid, serial: serial)
+            let results = jobs.map { ($0.key, $0.name, $0.run()) }
             self.main {
-                switch result {
-                case .found(let f):
-                    self.store.update(recID) { $0.merge(f, source: "Jamf") }
-                    ActivityLog.write("Jamf: found \(serial.isEmpty ? udid : serial) (ID \(f.jamfID))")
-                case .notFound:
-                    self.store.update(recID) { $0.addNote("Not in Jamf.") }
-                    ActivityLog.write("Jamf: \(serial.isEmpty ? udid : serial) not found")
-                case .failed(let e):
-                    self.store.update(recID) { $0.addNote("Jamf lookup failed: \(e).") }
-                    ActivityLog.write("Jamf lookup failed: \(e)")
+                var errors: [String] = []
+                for (key, name, result) in results {
+                    if let e = self.apply(result, from: name, to: recID, key: key) { errors.append(e) }
                 }
-                then?()
+                self.refreshCards(for: recID)
+                then?(errors)
             }
+        }
+        return true
+    }
+
+    /// Returns an error message when the lookup failed.
+    private func apply(_ result: LookupResult, from name: String, to recID: UUID, key: String) -> String? {
+        let what = store.record(recID).map { $0.serial.isEmpty ? $0.udid : $0.serial } ?? ""
+        switch result {
+        case .found(let f):
+            store.update(recID) { $0.merge(f, source: name) }
+            ActivityLog.write("\(name): found \(what)")
+        case .notFound:
+            store.update(recID) { r in
+                if name == "Jamf Pro" { r.inJamf = false } else { r.inABM = false; r.abmStatus = ""; r.abmServer = "" }
+            }
+            ActivityLog.write("\(name): \(what) not found")
+        case .failed(let e):
+            lookedUp.remove(key)   // allow another try
+            ActivityLog.write("\(name) lookup failed for \(what): \(e)")
+            return "\(name) lookup failed: \(e)"
+        }
+        return nil
+    }
+
+    /// A lookup can complete a record whose card is waiting (e.g. ABM supplying the IMEI that
+    /// recovery mode didn't show): update those cards.
+    private func refreshCards(for recID: UUID) {
+        guard store.record(recID)?.isComplete == true else { return }
+        for d in devices where d.checkInID == recID && d.mode == .normal
+            && (d.state == .needsRecovery || d.state == .attention) {
+            evaluate(d.id)
         }
     }
 
@@ -333,6 +396,11 @@ final class DeviceManager: ObservableObject {
             $0.checkInID = recID
             if let rec, rec.displayModel != "Unknown device" { $0.title = rec.displayModel }
         }
+        enrich(recID) { _ in   // e.g. ABM supplies the IMEI that recovery mode leaves out
+            if let r = self.store.record(recID), r.displayModel != "Unknown device" {
+                for d in self.devices where d.checkInID == recID { self.mutate(d.id) { $0.title = r.displayModel } }
+            }
+        }
         // Say exactly what recovery mode gave: newer models show the serial but not the IMEI
         let got = f.serial.isEmpty && f.imei.isEmpty ? "It didn't show a serial or IMEI."
             : f.imei.isEmpty ? "Serial read (this model doesn't show its IMEI in recovery mode)."
@@ -406,7 +474,7 @@ final class DeviceManager: ObservableObject {
     func addManually(_ f: DeviceFacts, notes: String) -> UUID {
         let id = store.upsert(f, source: "Typed in")
         if !notes.isEmpty { store.update(id) { $0.addNote(notes) } }
-        if Pref.bool(Pref.useJamf) { lookupJamf(id) }
+        enrich(id)
         return id
     }
 }

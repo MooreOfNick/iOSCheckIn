@@ -17,6 +17,9 @@ struct ContentView: View {
     @State private var showAdd = false
     @State private var confirmDelete: Set<UUID>?
     @State private var message: String?
+    #if DEBUG
+    @Environment(\.openSettings) private var openSettings
+    #endif
 
     var rows: [CheckIn] {
         let cal = Calendar.current
@@ -79,6 +82,7 @@ struct ContentView: View {
         #if DEBUG
         .onAppear {
             if ProcessInfo.processInfo.environment["DEVICECHECKIN_SHOW_ALL"] != nil { show = .all }
+            if ProcessInfo.processInfo.environment["DEVICECHECKIN_SETTINGS_TAB"] != nil { openSettings() }
             if ProcessInfo.processInfo.environment["DEVICECHECKIN_SELECT_FIRST"] != nil, let f = rows.first { selection = [f.id] }
         }
         #endif

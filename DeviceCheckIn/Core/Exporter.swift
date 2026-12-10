@@ -6,7 +6,8 @@ enum Exporter {
     static let headers = ["Checked in", "Complete", "Carrier line cancelled", "Removed from Jamf", "Released from ABM",
                           "Serial", "Model", "Model ID", "Device name", "Phone number", "Phone number 2",
                           "IMEI", "IMEI 2", "ICCID", "ICCID 2", "Assigned user", "Activation Lock", "Supervised",
-                          "iOS", "Jamf ID", "UDID", "ECID", "Data from", "Notes"]
+                          "iOS", "In Jamf Pro", "Jamf ID", "In ABM", "ABM status", "ABM MDM server",
+                          "UDID", "ECID", "Data from", "Notes"]
 
     static let dateFormat: DateFormatter = {
         let f = DateFormatter()
@@ -21,7 +22,8 @@ enum Exporter {
                 x(r.carrierDone), x(r.jamfDone), x(r.abmDone),
                 r.serial, r.displayModel, r.productType, r.deviceName, r.phone, r.phone2,
                 r.imei, r.imei2, r.iccid, r.iccid2, r.assignedUser, r.activationLock, yn(r.supervised),
-                r.osVersion, r.jamfID, r.udid, r.ecid.isEmpty ? "" : "0x" + r.ecid,
+                r.osVersion, yn(r.inJamf), r.jamfID, yn(r.inABM), r.abmStatus, r.abmServer,
+                r.udid, r.ecid.isEmpty ? "" : "0x" + r.ecid,
                 r.sources.joined(separator: " + "), r.notes]
     }
 

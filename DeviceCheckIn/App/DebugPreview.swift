@@ -48,8 +48,13 @@ extension DebugPreview {
         RecoveryUSB.simulate = true
         let udid = "00008110001A2B3C4D5E6F70"
         let rec = "SDOM:01 CPID:8110 CPRV:11 CPFM:03 SCEP:01 BDID:0C ECID:001A2B3C4D5E6F70 IBFL:3C SRNM:[F2LXK1ABCD12] IMEI:[351234567890123]"
+        // Only the simulated device's card (a real device may be plugged in too)
+        let simIDs: Set<UInt64> = [1001, 1002, 1003]
+        var simCard: UUID?
+        func card() -> ConnectedDevice? { m.devices.first { $0.id == simCard } ?? m.devices.first { simIDs.contains($0.registryID ?? 0) } }
         func step(_ name: String) {
-            let d = m.devices.map { "\($0.title) [\($0.state)] reg=\($0.registryID.map(String.init) ?? "nil") msg=\($0.message)" }
+            if simCard == nil { simCard = card()?.id }
+            let d = m.devices.filter { $0.id == simCard }.map { "\($0.title) [\($0.state)] reg=\($0.registryID.map(String.init) ?? "nil") msg=\($0.message)" }
             ActivityLog.write("SIM \(name): \(d.joined(separator: " | "))")
         }
         func wait(_ cond: @escaping () -> Bool, then: @escaping () -> Void, tries: Int = 120) {
@@ -59,9 +64,9 @@ extension DebugPreview {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             m.attached(USBDevice(registryID: 1001, productID: 0x12A8, serialString: udid, productName: "iPhone", locationID: 0x01100000, mode: .normal))
-            wait({ m.devices.first?.state == .needsRecovery }) {
+            wait({ card()?.state == .needsRecovery }) {
                 step("1 locked device read")
-                m.readViaRecovery(m.devices[0].id)
+                m.readViaRecovery(simCard!)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     step("2 asked to enter recovery")
                     m.detached(1001)
@@ -72,9 +77,10 @@ extension DebugPreview {
                         step("5 restart sent")
                         m.detached(1002)
                         m.attached(USBDevice(registryID: 1003, productID: 0x12A8, serialString: udid, productName: "iPhone", locationID: 0x01100000, mode: .normal))
-                        wait({ m.devices.first?.state == .done || m.devices.first?.state == .attention }) {
+                        wait({ card()?.state == .done || card()?.state == .attention }) {
                             step("6 back in normal mode")
-                            ActivityLog.write("SIM cards=\(m.devices.count) records=\(m.store.records.count)")
+                            let simCards = m.devices.filter { simIDs.contains($0.registryID ?? 0) || $0.id == simCard }.count
+                            ActivityLog.write("SIM cards=\(simCards) records=\(m.store.records.filter { $0.serial == "F2LXK1ABCD12" }.count)")
                         }
                     }
                 }
