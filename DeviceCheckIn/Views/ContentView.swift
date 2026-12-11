@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var showAdd = false
     @State private var confirmDelete: Set<UUID>?
     @State private var message: String?
+    @State private var pendingExportXLSX: Bool?
     #if DEBUG
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -72,8 +73,8 @@ struct ContentView: View {
                 Button { showAdd = true } label: { Label("Add Manually", systemImage: "square.and.pencil") }
                     .help("Check in a device by typing its serial / IMEI")
                 Menu {
-                    Button("Excel Workbook (.xlsx)…") { export(xlsx: true) }
-                    Button("CSV File…") { export(xlsx: false) }
+                    Button("Excel Workbook (.xlsx)…") { pendingExportXLSX = true }
+                    Button("CSV File…") { pendingExportXLSX = false }
                 } label: { Label("Export", systemImage: "square.and.arrow.up") }
                     .help("Export the devices shown in the list")
             }
@@ -86,6 +87,16 @@ struct ContentView: View {
             if ProcessInfo.processInfo.environment["DEVICECHECKIN_SELECT_FIRST"] != nil, let f = rows.first { selection = [f.id] }
         }
         #endif
+        .confirmationDialog("Export device identifiers?", isPresented: Binding(get: { pendingExportXLSX != nil }, set: { if !$0 { pendingExportXLSX = nil } })) {
+            Button("Continue to Save") {
+                guard let xlsx = pendingExportXLSX else { return }
+                pendingExportXLSX = nil
+                export(xlsx: xlsx)
+            }
+            Button("Cancel", role: .cancel) { pendingExportXLSX = nil }
+        } message: {
+            Text("The export includes device and personal data such as serial numbers, IMEIs, phone numbers, SIM identifiers, UDIDs, and assigned users. Save and share the file carefully.")
+        }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete", role: .destructive) {
                 if let ids = confirmDelete { store.delete(ids); selection.subtract(ids) }

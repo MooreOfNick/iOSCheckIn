@@ -121,8 +121,7 @@ final class DeviceManager: ObservableObject {
     // MARK: USB events
 
     func attached(_ usb: USBDevice) {
-        ActivityLog.write("USB attach: \(usb.mode.rawValue), product 0x\(String(usb.productID, radix: 16)), "
-                          + "name \"\(usb.productName)\", serial \"\(usb.serialString)\", location 0x\(String(usb.locationID, radix: 16))")
+        ActivityLog.write("USB attach: \(usb.mode.rawValue), product 0x\(String(usb.productID, radix: 16))")
         switch usb.mode {
         case .normal:
             let key = Fmt.udidKey(usb.serialString)
@@ -156,7 +155,7 @@ final class DeviceManager: ObservableObject {
 
     func detached(_ registryID: UInt64) {
         guard let i = devices.firstIndex(where: { $0.registryID == registryID }) else { return }
-        ActivityLog.write("USB detach: \(devices[i].title) (\(devices[i].mode.rawValue))")
+        ActivityLog.write("USB detach: \(devices[i].mode.rawValue)")
         if devices[i].state == .enteringRecovery || devices[i].state == .exitingRecovery {
             devices[i].registryID = nil       // it's restarting; keep the card
         } else {
@@ -173,11 +172,11 @@ final class DeviceManager: ObservableObject {
             do {
                 let (f, raw) = try Lockdown.read(udid: udid)
                 facts = f
-                ActivityLog.write("Lockdown (unpaired) for \(udid): " + raw.keys.sorted().map { "\($0)=\(raw[$0]!)" }.joined(separator: ", "))
+                ActivityLog.write("Lockdown read succeeded (\(raw.count) properties)")
             } catch {
                 problem = error.localizedDescription
                 facts.udid = udid
-                ActivityLog.write("Lockdown read failed for \(udid): \(error)")
+                ActivityLog.write("Lockdown read failed")
             }
             self.main { self.basicReadDone(id, facts: facts, problem: problem) }
         }
@@ -211,8 +210,8 @@ final class DeviceManager: ObservableObject {
         mutate(id) { $0.message = "Asking the device through Apple Configurator…" }
         let ecid = rec.ecid, cert = Pref.string(Pref.supervisionCert), key = Pref.string(Pref.supervisionKey)
         background {
-            let (f, log) = Configurator.read(ecid: ecid, cert: cert, key: key)
-            ActivityLog.write("Apple Configurator for 0x\(ecid): \(log)")
+            let (f, _) = Configurator.read(ecid: ecid, cert: cert, key: key)
+            ActivityLog.write("Apple Configurator read completed (\(f.isEmpty ? "no facts" : "facts received"))")
             self.main {
                 if !f.isEmpty, let recID = self.devices.first(where: { $0.id == id })?.checkInID {
                     self.store.update(recID) { $0.merge(f, source: "Apple Configurator") }
@@ -289,19 +288,18 @@ final class DeviceManager: ObservableObject {
 
     /// Returns an error message when the lookup failed.
     private func apply(_ result: LookupResult, from name: String, to recID: UUID, key: String) -> String? {
-        let what = store.record(recID).map { $0.serial.isEmpty ? $0.udid : $0.serial } ?? ""
         switch result {
         case .found(let f):
             store.update(recID) { $0.merge(f, source: name) }
-            ActivityLog.write("\(name): found \(what)")
+            ActivityLog.write("\(name): device found")
         case .notFound:
             store.update(recID) { r in
                 if name == "Jamf Pro" { r.inJamf = false } else { r.inABM = false; r.abmStatus = ""; r.abmServer = "" }
             }
-            ActivityLog.write("\(name): \(what) not found")
+            ActivityLog.write("\(name): device not found")
         case .failed(let e):
             lookedUp.remove(key)   // allow another try
-            ActivityLog.write("\(name) lookup failed for \(what): \(e)")
+            ActivityLog.write("\(name) lookup failed")
             return "\(name) lookup failed: \(e)"
         }
         return nil
@@ -357,13 +355,13 @@ final class DeviceManager: ObservableObject {
             $0.message = "Restarting into recovery mode (about 20-40 seconds)…"
         }
         let udid = rec.udid
-        ActivityLog.write("Asking \(udid) to enter recovery mode")
+        ActivityLog.write("Asking device to enter recovery mode")
         background {
             var failure: String?
             do { try Lockdown.enterRecovery(udid: udid) } catch { failure = error.localizedDescription }
             self.main {
                 if let failure {
-                    ActivityLog.write("EnterRecovery failed for \(udid): \(failure)")
+                    ActivityLog.write("EnterRecovery failed")
                     self.mutate(id) {
                         $0.state = .attention; $0.weStartedRecovery = false
                         $0.message = "Couldn't switch it to recovery mode (\(failure)). You can do it with the buttons: "
@@ -390,7 +388,7 @@ final class DeviceManager: ObservableObject {
     private func recoveryArrived(_ id: UUID, facts f: DeviceFacts) {
         let recID = store.upsert(f, source: "Recovery mode")
         let rec = store.record(recID)
-        ActivityLog.write("Recovery mode: ECID 0x\(f.ecid), serial \(f.serial.isEmpty ? "(none)" : f.serial), IMEI \(f.imei.isEmpty ? "(none)" : f.imei)")
+        ActivityLog.write("Recovery mode facts received: serial \(!f.serial.isEmpty), IMEI \(!f.imei.isEmpty)")
         guard let d = devices.first(where: { $0.id == id }) else { return }
         mutate(id) {
             $0.checkInID = recID
@@ -422,7 +420,7 @@ final class DeviceManager: ObservableObject {
         guard let d = devices.first(where: { $0.id == id }), let reg = d.registryID else { return }
         let ecid = d.ecid
         mutate(id) { $0.state = .exitingRecovery; $0.message = "Restarting normally (this can take a minute)…" }
-        ActivityLog.write("Restarting 0x\(ecid) out of recovery mode")
+        ActivityLog.write("Restarting device out of recovery mode")
         background {
             var failure: String?
             do {
@@ -430,14 +428,14 @@ final class DeviceManager: ObservableObject {
             } catch {
                 failure = error.localizedDescription
                 if RecoveryUSB.irecoveryPath != nil {
-                    let (ok, out) = RecoveryUSB.restartWithIrecovery(ecid: ecid)
-                    ActivityLog.write("irecovery fallback: ok=\(ok) \(out)")
+                    let (ok, _) = RecoveryUSB.restartWithIrecovery(ecid: ecid)
+                    ActivityLog.write("irecovery fallback: ok=\(ok)")
                     if ok { failure = nil }
                 }
             }
             self.main {
                 guard let failure else { return }
-                ActivityLog.write("Restart normally failed for 0x\(ecid): \(failure)")
+                ActivityLog.write("Restart normally failed")
                 self.mutate(id) {
                     $0.state = .attention
                     $0.message = "Couldn't restart it normally: \(failure) Try Restart Normally again."

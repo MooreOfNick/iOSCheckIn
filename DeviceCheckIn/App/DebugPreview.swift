@@ -55,7 +55,7 @@ extension DebugPreview {
         func step(_ name: String) {
             if simCard == nil { simCard = card()?.id }
             let d = m.devices.filter { $0.id == simCard }.map { "\($0.title) [\($0.state)] reg=\($0.registryID.map(String.init) ?? "nil") msg=\($0.message)" }
-            ActivityLog.write("SIM \(name): \(d.joined(separator: " | "))")
+            ActivityLog.write("SIM step: \(name); cards=\(d.count)")
         }
         func wait(_ cond: @escaping () -> Bool, then: @escaping () -> Void, tries: Int = 120) {
             if cond() || tries == 0 { then() } else {
@@ -80,7 +80,7 @@ extension DebugPreview {
                         wait({ card()?.state == .done || card()?.state == .attention }) {
                             step("6 back in normal mode")
                             let simCards = m.devices.filter { simIDs.contains($0.registryID ?? 0) || $0.id == simCard }.count
-                            ActivityLog.write("SIM cards=\(simCards) records=\(m.store.records.filter { $0.serial == "F2LXK1ABCD12" }.count)")
+                            ActivityLog.write("SIM finished: cards=\(simCards)")
                         }
                     }
                 }
